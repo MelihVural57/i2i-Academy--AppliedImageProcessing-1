@@ -1,0 +1,86 @@
+import cv2
+import numpy as np
+import easyocr
+
+image_path = "plaka.jpg"
+img = cv2.imread(image_path)
+
+if img is None:
+    raise FileNotFoundError(f"'{image_path}' bulunamadi. Dosya adini kontrol et.")
+
+img_h, img_w = img.shape[:2]
+gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY)
+
+rect_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (13, 5))
+square_kernel = cv2.getStructuringElement(cv2.MORPH_RECT, (3, 3))
+
+blackhat = cv2.morphologyEx(gray, cv2.MORPH_BLACKHAT, rect_kernel)
+
+light = cv2.morphologyEx(gray, cv2.MORPH_CLOSE, square_kernel)
+light = cv2.threshold(light, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)[1]
+
+grad_x = cv2.Sobel(blackhat, ddepth=cv2.CV_32F, dx=1, dy=0, ksize=-1)
+grad_x = np.absolute(grad_x)
+min_val, max_val = grad_x.min(), grad_x.max()
+grad_x = 255 * ((grad_x - min_val) / (max_val - min_val + 1e-6))
+grad_x = grad_x.astype("uint8")
+
+grad_x = cv2.GaussianBlur(grad_x, (5, 5), 0)
+grad_x = cv2.morphologyEx(grad_x, cv2.MORPH_CLOSE, rect_kernel)
+thresh = cv2.threshold(grad_x, 0, 255, cv2.THRESH_BINARY | cv2.THRESH_OTSU)[1]
+
+thresh = cv2.erode(thresh, None, iterations=2)
+thresh = cv2.dilate(thresh, None, iterations=2)
+
+thresh = cv2.bitwise_and(thresh, thresh, mask=light)
+thresh = cv2.dilate(thresh, None, iterations=2)
+thresh = cv2.erode(thresh, None, iterations=1)
+
+contours, _ = cv2.findContours(thresh.copy(), cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+contours = sorted(contours, key=cv2.contourArea, reverse=True)[:10]
+
+debug_img = img.copy()
+plate_box = None
+candidate_no = 0
+
+print("=== BLACKHAT YONTEMI ILE BULUNAN ADAYLAR ===")
+
+for c in contours:
+    x, y, w, h = cv2.boundingRect(c)
+    aspect_ratio = w / float(h)
+    y_position_ratio = y / float(img_h)
+
+    candidate_no += 1
+    cv2.rectangle(debug_img, (x, y), (x + w, y + h), (0, 255, 0), 2)
+    cv2.putText(debug_img, f"#{candidate_no}", (x, max(y - 10, 15)),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 255), 2)
+
+    print(f"#{candidate_no}: genislik={w} yukseklik={h} oran={aspect_ratio:.2f} y_konum_orani={y_position_ratio:.2f}")
+
+    if plate_box is None and 2.0 <= aspect_ratio <= 7.0 and y_position_ratio > 0.4:
+        plate_box = (x, y, w, h)
+
+cv2.imshow("Blackhat Adaylari", debug_img)
+cv2.waitKey(0)
+
+if plate_box is None:
+    print("Plaka yine bulunamadi. Yukaridaki listeye bak, dogru aday hangi numaraysa oran/y_konum degerlerini soyle.")
+else:
+    x, y, w, h = plate_box
+    pad = 5
+    cropped_plate = gray[max(y - pad, 0):y + h + pad, max(x - pad, 0):x + w + pad]
+    cropped_plate = cv2.resize(cropped_plate, None, fx=3, fy=3, interpolation=cv2.INTER_CUBIC)
+
+    cv2.imshow("Kirpilmis Plaka", cropped_plate)
+    cv2.waitKey(0)
+
+    reader = easyocr.Reader(["en"])
+    result = reader.readtext(cropped_plate)
+
+    if result:
+        plate_text = " ".join([r[1] for r in result])
+        print("Okunan Plaka:", plate_text)
+    else:
+        print("Plaka kesildi ama OCR metni okuyamadi.")
+
+cv2.destroyAllWindows()
